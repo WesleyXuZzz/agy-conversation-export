@@ -8,7 +8,7 @@ Intercepts user prompts starting with:
   !export-list -> list recent local conversations across App, CLI & IDE
 
 When matched, executes export_conversation.py locally and terminates the turn
-before any LLM call (0 tokens), rendering the result inline via user_markdown.
+before any LLM call (0 tokens), injecting the result step directly.
 """
 
 import json
@@ -33,15 +33,30 @@ def respond_passthrough() -> int:
     return 0
 
 
-def respond_terminate(markdown: str) -> int:
+def respond_terminate(message: str) -> int:
+    # Avoid setting systemMessage.metadata (e.g. user_markdown): Antigravity
+    # Language Server's ScrubInternalFields currently panics on non-empty
+    # map<string, string> fields ("cannot convert string to message").
     payload = {
         "injectSteps": [
             {
                 "systemMessage": {
-                    "systemMessage": "",
-                    "metadata": {
-                        "user_markdown": markdown,
-                    },
+                    "systemMessage": message,
+                }
+            }
+        ],
+        "terminationBehavior": "terminate",
+    }
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
+def respond_error(message: str) -> int:
+    payload = {
+        "injectSteps": [
+            {
+                "errorMessage": {
+                    "userMessage": message,
                 }
             }
         ],
@@ -186,7 +201,7 @@ def main() -> int:
     try:
         parsed = parse_trigger(last_user_input)
     except ValueError as exc:
-        return respond_terminate(f"❌ **导出命令参数错误**：{exc}")
+        return respond_error(f"导出命令参数错误：{exc}")
 
     if parsed is None:
         return respond_passthrough()
@@ -211,7 +226,7 @@ def main() -> int:
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-        return respond_terminate(f"❌ **导出失败**：`{err}`")
+        return respond_error(f"导出失败：{err}")
 
     return respond_terminate(format_success_markdown(cmd, proc.stdout))
 
