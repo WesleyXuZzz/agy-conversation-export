@@ -25,13 +25,13 @@ An all-in-one **Google Antigravity Plugin** (0-Token `PreInvocation` Hook + Skil
 
 ```bash
 mkdir -p ~/.gemini/config/plugins
-git clone https://github.com/<your-username>/agy-conversation-export.git ~/.gemini/config/plugins/agy-conversation-export
+git clone https://github.com/WesleyXuZzz/agy-conversation-export.git ~/.gemini/config/plugins/agy-conversation-export
 ```
 
 Or via Antigravity CLI:
 
 ```bash
-agy plugin install https://github.com/<your-username>/agy-conversation-export.git
+agy plugin install https://github.com/WesleyXuZzz/agy-conversation-export.git
 ```
 
 Start a new conversation in Antigravity App, CLI, or IDE — both the **0-Token `!copy` / `!export` commands** and the **`/conversation-export` skill** are active immediately. Update anytime with `git -C ~/.gemini/config/plugins/agy-conversation-export pull`.
@@ -39,7 +39,7 @@ Start a new conversation in Antigravity App, CLI, or IDE — both the **0-Token 
 ### Option 2: Install Skill Only (without the Hook)
 
 ```bash
-git clone https://github.com/<your-username>/agy-conversation-export.git /tmp/agy-conversation-export
+git clone https://github.com/WesleyXuZzz/agy-conversation-export.git /tmp/agy-conversation-export
 mkdir -p ~/.gemini/config/skills
 cp -R /tmp/agy-conversation-export/skills/conversation-export ~/.gemini/config/skills/
 ```

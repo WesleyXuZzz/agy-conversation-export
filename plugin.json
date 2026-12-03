@@ -2,5 +2,6 @@
   "name": "agy-conversation-export",
   "version": "0.1.0",
   "description": "Export or copy local Antigravity conversations to Markdown, clipboard, or JSONL with 0-token hooks.",
-  "author": "Wesley Xu"
+  "author": "Wesley Xu",
+  "repository": "https://github.com/WesleyXuZzz/agy-conversation-export"
 }
