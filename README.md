@@ -5,7 +5,7 @@ An all-in-one **Google Antigravity Plugin** (0-Token `PreInvocation` Hook + Skil
 ## Highlights
 
 - **True 0-Token In-Chat Commands (via `PreInvocation` Hook)**:
-  Type `!copy`, `!copy-last`, `!export`, or `!export-list` directly in any Antigravity chat — the hook intercepts the command **before the LLM is invoked**, runs the local Python exporter, renders the result inline, and terminates the turn with **0 tokens consumed**.
+  Type `!copy`, `!copy-last`, `!export`, or `!export-list` directly in any Antigravity chat — the hook intercepts the command **before the LLM is invoked**, runs the local Python exporter, shows a macOS notification banner (disable with `AGY_EXPORT_NO_NOTIFY=1`), and terminates the turn with **0 tokens consumed**.
 - **One-Command Install as a Plugin**:
   Bundles `plugin.json`, `hooks.json`, and `skills/conversation-export/` into a single directory — no manual `hooks.json` editing required, and toggleable on/off in Antigravity Settings → Plugins.
 - **Copy as Markdown (`--copy`)**:

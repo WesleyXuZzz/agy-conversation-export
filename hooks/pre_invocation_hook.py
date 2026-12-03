@@ -13,7 +13,9 @@ before any LLM call (0 tokens), injecting the result step directly.
 
 import json
 import os
+import platform
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -146,6 +148,57 @@ def parse_ok_line(stdout: str) -> Dict[str, str]:
     return kv
 
 
+def notify_macos(title: str, message: str) -> None:
+    """Show a non-blocking best-effort macOS notification banner."""
+    if platform.system() != "Darwin":
+        return
+    if os.environ.get("AGY_EXPORT_NO_NOTIFY") == "1":
+        return
+    osascript = shutil.which("osascript")
+    if not osascript:
+        return
+    script = (
+        "on run argv\n"
+        "display notification (item 1 of argv) with title (item 2 of argv)\n"
+        "end run"
+    )
+    try:
+        subprocess.run(
+            [osascript, "-e", script, "--", message, title],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def format_notification(cmd: str, stdout: str) -> Tuple[str, str]:
+    kv = parse_ok_line(stdout)
+    if cmd == "!export-list":
+        listed = kv.get("listed", "?")
+        return "Antigravity 对话列表", f"已列出最近 {listed} 个本机对话（点开 Hook 行查看）"
+
+    out = kv.get("out", "")
+    total = kv.get("total") or kv.get("lines") or "?"
+    size = kv.get("bytes", "?")
+    clipboard = kv.get("clipboard", "")
+
+    if out == "clipboard":
+        return (
+            "Antigravity 对话已复制",
+            f"已复制为 Markdown 到剪贴板（{total} 条 · {size} 字节）",
+        )
+
+    file_name = Path(out).name if out else "conversation.md"
+    suffix = "，并已复制" if clipboard else ""
+    return (
+        "Antigravity 对话已导出",
+        f"{file_name}（{total} 条 · {size} 字节{suffix}）",
+    )
+
+
 def format_success_markdown(cmd: str, stdout: str) -> str:
     if cmd == "!export-list":
         lines = [ln for ln in stdout.splitlines() if not ln.startswith("OK ")]
@@ -201,6 +254,7 @@ def main() -> int:
     try:
         parsed = parse_trigger(last_user_input)
     except ValueError as exc:
+        notify_macos("Antigravity 导出失败", str(exc)[:120])
         return respond_error(f"导出命令参数错误：{exc}")
 
     if parsed is None:
@@ -226,8 +280,11 @@ def main() -> int:
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+        notify_macos("Antigravity 导出失败", err[:120])
         return respond_error(f"导出失败：{err}")
 
+    title, body = format_notification(cmd, proc.stdout)
+    notify_macos(title, body)
     return respond_terminate(format_success_markdown(cmd, proc.stdout))
 
 
