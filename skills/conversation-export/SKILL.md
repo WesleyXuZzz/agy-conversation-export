@@ -1,17 +1,19 @@
 ---
 name: conversation-export
 description: >-
-  Export or copy local Antigravity (App and CLI) conversations — current, by
-  conversation ID, or by keyword — to clean Markdown, system clipboard, or raw
-  JSONL using a deterministic local Python script without loading transcript
+  Export or copy local Antigravity (App, CLI, and IDE) conversations — current,
+  by conversation ID, or by keyword — to clean Markdown, system clipboard, or
+  raw JSONL using a deterministic local Python script without loading transcript
   contents into the model context. Use when the user asks to export a
   conversation, copy a session or last reply as Markdown, save chat history,
   list recent local conversation IDs, or archive a thread.
 ---
 
-# 本机对话导出与复制（Antigravity App & CLI）
+# 本机对话导出与复制（Antigravity App / CLI / IDE）
 
-使用内置的确定性 Python 脚本导出或复制本机 Antigravity App（`~/.gemini/antigravity/brain/`）与 Antigravity CLI（`~/.gemini/antigravity-cli/brain/`）的对话记录，**不将 `transcript*.jsonl` 正文读入模型上下文**，确保完整、低延迟、低 Token 消耗。
+使用内置的确定性 Python 脚本导出或复制本机 Antigravity App（`~/.gemini/antigravity/brain/`）、CLI（`~/.gemini/antigravity-cli/brain/`）与 IDE（`~/.gemini/antigravity-ide/brain/`）的对话记录，**不将 `transcript*.jsonl` 正文读入模型上下文**。
+
+> 提示：作为 Plugin 安装后，本插件还内置了 `PreInvocation` 零 Token Hook——直接发送 `!copy`、`!copy-last`、`!export` 或 `!export-list` 会在调用模型前直接拦截执行，完全不消耗 Token。
 
 ## 执行原则
 
@@ -33,29 +35,29 @@ description: >-
 
 ## 标准命令
 
-保持命令形态简洁固定，不拼接环境变量展开、命令替换或链式命令（便于前缀授权复用）：
+保持命令形态简洁固定，不拼接环境变量展开、命令替换或链式命令（便于前缀授权复用）。按当前安装位置调用对应的 `export_conversation.py`（Plugin 路径为 `~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py`；若仅作为独立 Skill 安装则在 `~/.gemini/config/skills/conversation-export/scripts/export_conversation.py`）：
 
 ```bash
 # 导出当前对话到 ~/Downloads/（默认精简 Markdown）
-python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py
+python3 ~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py
 
 # 将当前对话直接复制为 Markdown 到剪贴板（不生成文件）
-python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --copy
+python3 ~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py --copy
 
 # 复制上一条助手回复的纯 Markdown 正文到剪贴板
-python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --last --copy
+python3 ~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py --last --copy
 
 # 按关键词匹配历史对话并复制为 Markdown
-python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --match "路由器" --copy
+python3 ~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py --match "路由器" --copy
 
-# 导出指定对话（自动匹配 App 或 CLI）
-python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --id <conversation-id>
+# 导出指定对话（自动匹配 App / CLI / IDE）
+python3 ~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py --id <conversation-id>
 
 # 完整模式 / 脱敏 / 打包附件 / 自定义输出路径
-python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --id <conversation-id> --format full --redact --copy-media --output ~/Desktop/
+python3 ~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py --id <conversation-id> --format full --redact --copy-media --output ~/Desktop/
 
-# 列出最近 15 个本机对话（合并 App & CLI）
-python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --list 15
+# 列出最近 15 个本机对话（合并 App / CLI / IDE）
+python3 ~/.gemini/config/plugins/agy-conversation-export/skills/conversation-export/scripts/export_conversation.py --list 15
 ```
 
 ## 沙盒与权限处理

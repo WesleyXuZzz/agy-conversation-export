@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 DEFAULT_BRAIN_CANDIDATES: List[Tuple[str, Path]] = [
     ("app", Path.home() / ".gemini" / "antigravity" / "brain"),
     ("cli", Path.home() / ".gemini" / "antigravity-cli" / "brain"),
+    ("ide", Path.home() / ".gemini" / "antigravity-ide" / "brain"),
 ]
 DEFAULT_OUTPUT_DIR = Path.home() / "Downloads"
 LOCAL_TZ = datetime.now().astimezone().tzinfo
@@ -571,7 +572,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--brain-dir",
-        help="Override Antigravity brain directory (default: auto-detect App and CLI brain dirs).",
+        help="Override Antigravity brain directory (default: auto-detect App, CLI and IDE brain dirs).",
+    )
+    parser.add_argument(
+        "--transcript",
+        help="Direct path to a transcript.jsonl or transcript_full.jsonl file (used by hooks).",
     )
     return parser.parse_args()
 
@@ -599,7 +604,32 @@ def main() -> int:
         return 2
 
     try:
-        if args.conv_id:
+        if args.transcript:
+            t_path = Path(os.path.expanduser(args.transcript))
+            full_sibling = t_path.parent / "transcript_full.jsonl"
+            if t_path.name == "transcript.jsonl" and full_sibling.is_file():
+                src_path = full_sibling
+            elif t_path.is_file():
+                src_path = t_path
+            else:
+                raise FileNotFoundError(f"指定的 transcript 文件不存在: {t_path}")
+
+            conv_id = (
+                args.conv_id
+                or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+                or t_path.parent.parent.parent.name
+                or "conversation"
+            ).strip()
+            path_str = str(src_path)
+            if "antigravity-cli" in path_str:
+                surface = "cli"
+            elif "antigravity-ide" in path_str:
+                surface = "ide"
+            elif "antigravity" in path_str:
+                surface = "app"
+            else:
+                surface = "custom"
+        elif args.conv_id:
             conv_id = args.conv_id.strip()
             surface, src_path = find_transcript_file(brain_dirs, conv_id)
         elif args.match:
