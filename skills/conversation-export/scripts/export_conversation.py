@@ -4,8 +4,10 @@
 import argparse
 import json
 import os
+import platform
 import re
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -84,50 +86,61 @@ def redact_text(text: str) -> Tuple[str, int]:
     return out, total
 
 
+def copy_to_clipboard(text: str) -> str:
+    system = platform.system()
+    candidates: List[List[str]] = []
+    if system == "Darwin":
+        candidates = [["pbcopy"]]
+    elif system == "Windows":
+        candidates = [["clip"]]
+    else:
+        candidates = [
+            ["wl-copy"],
+            ["xclip", "-selection", "clipboard"],
+            ["xsel", "--clipboard", "--input"],
+        ]
+
+    last_err = ""
+    blocked_path = ""
+    for cmd in candidates:
+        resolved = shutil.which(cmd[0])
+        if not resolved:
+            if system == "Darwin" and cmd[0] == "pbcopy" and os.path.exists("/usr/bin/pbcopy"):
+                blocked_path = "/usr/bin/pbcopy"
+            continue
+        proc = subprocess.run(
+            cmd,
+            input=text.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return cmd[0]
+        last_err = proc.stderr.decode("utf-8", errors="replace").strip()
+
+    if last_err:
+        raise RuntimeError(f"写入剪贴板失败: {last_err}")
+    if blocked_path:
+        raise RuntimeError(
+            f"当前执行环境禁止运行 {blocked_path}（可能受沙盒限制），请在沙盒外重试。"
+        )
+    raise RuntimeError(
+        f"未找到可用的系统剪贴板命令（当前系统: {system}）"
+    )
+
+
 def resolve_brain_dirs(brain_dir_arg: Optional[str]) -> List[Tuple[str, Path]]:
     if brain_dir_arg:
         return [("custom", Path(os.path.expanduser(brain_dir_arg)))]
     return DEFAULT_BRAIN_CANDIDATES
 
 
-def find_transcript_file(
-    brain_dirs: List[Tuple[str, Path]], conv_id: str
-) -> Tuple[str, Path]:
-    checked: List[str] = []
-    for surface, brain_dir in brain_dirs:
-        log_dir = brain_dir / conv_id / ".system_generated" / "logs"
-        full_path = log_dir / "transcript_full.jsonl"
-        compact_path = log_dir / "transcript.jsonl"
-        if full_path.is_file():
-            return surface, full_path
-        if compact_path.is_file():
-            return surface, compact_path
-        checked.append(str(log_dir))
-    raise FileNotFoundError(
-        f"未找到对话 {conv_id} 的日志文件（已检查目录: {', '.join(checked)}）"
-    )
-
-
-def resolve_output_path(
-    output_arg: Optional[str], conv_id: str, fmt: str
-) -> Path:
-    ext = "jsonl" if fmt == "jsonl" else "md"
-    default_name = f"conversation-{conv_id}.{ext}"
-    if not output_arg:
-        return DEFAULT_OUTPUT_DIR / default_name
-
-    target = Path(os.path.expanduser(output_arg))
-    if target.exists() and target.is_dir():
-        return target / default_name
-    if str(output_arg).endswith(os.sep) or (not target.suffix and not target.exists()):
-        return target / default_name
-    return target
-
-
-def list_recent_conversations(
-    brain_dirs: List[Tuple[str, Path]], limit: int
-) -> int:
-    entries: List[Tuple[float, str, str, str, str]] = []
+def iter_conversation_entries(
+    brain_dirs: List[Tuple[str, Path]],
+) -> Tuple[int, List[Tuple[float, str, str, Path, str, str]]]:
+    """Return (existing_dir_count, entries sorted by mtime desc)."""
+    entries: List[Tuple[float, str, str, Path, str, str]] = []
     existing_dirs = 0
 
     for surface, brain_dir in brain_dirs:
@@ -164,15 +177,93 @@ def list_recent_conversations(
                 preview = "(读取预览失败)"
 
             ts = datetime.fromtimestamp(mtime, tz=LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
-            entries.append((mtime, surface, child.name, ts, preview))
+            entries.append((mtime, surface, child.name, src, ts, preview))
 
+    entries.sort(key=lambda x: x[0], reverse=True)
+    return existing_dirs, entries
+
+
+def find_transcript_file(
+    brain_dirs: List[Tuple[str, Path]], conv_id: str
+) -> Tuple[str, Path]:
+    checked: List[str] = []
+    for surface, brain_dir in brain_dirs:
+        log_dir = brain_dir / conv_id / ".system_generated" / "logs"
+        full_path = log_dir / "transcript_full.jsonl"
+        compact_path = log_dir / "transcript.jsonl"
+        if full_path.is_file():
+            return surface, full_path
+        if compact_path.is_file():
+            return surface, compact_path
+        checked.append(str(log_dir))
+    raise FileNotFoundError(
+        f"未找到对话 {conv_id} 的日志文件（已检查目录: {', '.join(checked)}）"
+    )
+
+
+def find_conversation_by_keyword(
+    brain_dirs: List[Tuple[str, Path]], keyword: str
+) -> Tuple[str, str, Path]:
+    existing_dirs, entries = iter_conversation_entries(brain_dirs)
+    if existing_dirs == 0:
+        dirs_str = ", ".join(str(p) for _, p in brain_dirs)
+        raise FileNotFoundError(f"未找到可用的 brain 目录: {dirs_str}")
+
+    kw = keyword.lower().strip()
+    for _, surface, conv_id, src, _, preview in entries:
+        if kw in preview.lower():
+            return conv_id, surface, src
+        # Fallback: scan user inputs in the transcript for a match
+        try:
+            with src.open("r", encoding="utf-8") as f:
+                checked_msgs = 0
+                for raw in f:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    rec = json.loads(raw)
+                    if (
+                        rec.get("type") == "USER_INPUT"
+                        and rec.get("source") == "USER_EXPLICIT"
+                    ):
+                        text = extract_user_text(rec.get("content", ""))
+                        if kw in text.lower():
+                            return conv_id, surface, src
+                        checked_msgs += 1
+                        if checked_msgs >= 10:
+                            break
+        except Exception:
+            continue
+
+    raise FileNotFoundError(f"未找到包含关键词 {keyword!r} 的本机对话")
+
+
+def resolve_output_path(
+    output_arg: Optional[str], conv_id: str, fmt: str
+) -> Path:
+    ext = "jsonl" if fmt == "jsonl" else "md"
+    default_name = f"conversation-{conv_id}.{ext}"
+    if not output_arg:
+        return DEFAULT_OUTPUT_DIR / default_name
+
+    target = Path(os.path.expanduser(output_arg))
+    if target.exists() and target.is_dir():
+        return target / default_name
+    if str(output_arg).endswith(os.sep) or (not target.suffix and not target.exists()):
+        return target / default_name
+    return target
+
+
+def list_recent_conversations(
+    brain_dirs: List[Tuple[str, Path]], limit: int
+) -> int:
+    existing_dirs, entries = iter_conversation_entries(brain_dirs)
     if existing_dirs == 0:
         dirs_str = ", ".join(str(p) for _, p in brain_dirs)
         print(f"ERROR: 未找到可用的 brain 目录: {dirs_str}", file=sys.stderr)
         return 1
 
-    entries.sort(key=lambda x: x[0], reverse=True)
-    for idx, (_, surface, conv_id, ts, preview) in enumerate(entries[:limit], 1):
+    for idx, (_, surface, conv_id, _, ts, preview) in enumerate(entries[:limit], 1):
         print(f"{idx:2d}. [{surface}] {conv_id}  [{ts}]  {preview}")
 
     print(f"OK listed={min(len(entries), limit)} total_available={len(entries)}")
@@ -213,30 +304,48 @@ def copy_media_files(
 
 
 def export_jsonl(
-    surface: str, src_path: Path, out_path: Path, do_redact: bool
+    surface: str,
+    src_path: Path,
+    out_path: Optional[Path],
+    do_redact: bool,
+    do_copy: bool,
 ) -> int:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     redactions = 0
     lines = 0
-    if not do_redact:
-        shutil.copy2(src_path, out_path)
-        with src_path.open("r", encoding="utf-8") as f:
-            lines = sum(1 for _ in f)
-    else:
-        with src_path.open("r", encoding="utf-8") as fin, out_path.open(
-            "w", encoding="utf-8"
-        ) as fout:
-            for raw in fin:
+    chunks: List[str] = []
+
+    with src_path.open("r", encoding="utf-8") as fin:
+        for raw in fin:
+            if do_redact:
                 cleaned, count = redact_text(raw)
                 redactions += count
-                fout.write(cleaned)
-                lines += 1
+                chunks.append(cleaned)
+            else:
+                chunks.append(raw)
+            lines += 1
 
-    size_bytes = out_path.stat().st_size
-    print(
-        f"OK surface={surface} source={src_path} out={out_path} format=jsonl "
-        f"lines={lines} redactions={redactions} bytes={size_bytes}"
-    )
+    payload = "".join(chunks)
+    clipboard_tool = ""
+    if do_copy:
+        clipboard_tool = copy_to_clipboard(payload)
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+
+    size_bytes = len(payload.encode("utf-8"))
+    parts = [
+        f"OK surface={surface}",
+        f"source={src_path}",
+        f"out={out_path}" if out_path is not None else "out=clipboard",
+        "format=jsonl",
+        f"lines={lines}",
+        f"redactions={redactions}",
+        f"bytes={size_bytes}",
+    ]
+    if clipboard_tool:
+        parts.append(f"clipboard={clipboard_tool}")
+    print(" ".join(parts))
     return 0
 
 
@@ -244,10 +353,12 @@ def export_markdown(
     conv_id: str,
     surface: str,
     src_path: Path,
-    out_path: Path,
+    out_path: Optional[Path],
     fmt: str,
     do_redact: bool,
     do_copy_media: bool,
+    do_copy: bool,
+    last_n: Optional[int],
 ) -> int:
     messages: List[Dict[str, Any]] = []
     first_time = ""
@@ -295,7 +406,7 @@ def export_markdown(
                     for tc in (rec.get("tool_calls") or [])
                     if isinstance(tc, dict) and tc.get("name")
                 ]
-                if text or (fmt == "full" and tool_names):
+                if text or (fmt == "full" and tool_names and last_n is None):
                     ts = format_time(created_at)
                     first_time = first_time or ts
                     last_time = ts
@@ -309,6 +420,15 @@ def export_markdown(
                         }
                     )
 
+    if last_n is not None:
+        assistant_msgs = [m for m in messages if m["role"] == "助手" and m["text"]]
+        if not assistant_msgs:
+            print("ERROR: 该对话中没有可导出的助手正文回复。", file=sys.stderr)
+            return 1
+        messages = assistant_msgs[-last_n:]
+        first_time = messages[0]["time"]
+        last_time = messages[-1]["time"]
+
     redactions = 0
     if do_redact:
         for msg in messages:
@@ -318,67 +438,95 @@ def export_markdown(
 
     copied_media = 0
     media_dir: Optional[Path] = None
-    if do_copy_media:
+    if do_copy_media and out_path is not None:
         copied_media, media_dir = copy_media_files(messages, out_path)
 
     user_cnt = sum(1 for m in messages if m["role"] == "用户")
     asst_cnt = sum(1 for m in messages if m["role"] == "助手")
 
-    out_lines: List[str] = [
-        f"# 对话导出：{conv_id}",
-        "",
-        f"- **对话 ID**：`{conv_id}`",
-        f"- **来源客户端**：`{surface}`（`{src_path.name}`）",
-        f"- **导出模式**：`{fmt}`{'（已脱敏）' if do_redact else ''}",
-        f"- **起止时间**：{first_time} ~ {last_time}",
-        f"- **消息总数**：{len(messages)} 条（用户 {user_cnt} 条 / 助手 {asst_cnt} 条）",
-        "",
-        "---",
-        "",
+    # Single-reply copy mode: emit clean Markdown body directly (like Claude Code /copy).
+    if last_n == 1 and do_copy and out_path is None:
+        rendered = messages[0]["text"] + "\n"
+    else:
+        out_lines: List[str] = [
+            f"# 对话导出：{conv_id}",
+            "",
+            f"- **对话 ID**：`{conv_id}`",
+            f"- **来源客户端**：`{surface}`（`{src_path.name}`）",
+            f"- **导出模式**：`{fmt}`"
+            + (f"（最近 {len(messages)} 条助手回复）" if last_n is not None else "")
+            + ("（已脱敏）" if do_redact else ""),
+            f"- **起止时间**：{first_time} ~ {last_time}",
+            f"- **消息总数**：{len(messages)} 条（用户 {user_cnt} 条 / 助手 {asst_cnt} 条）",
+            "",
+            "---",
+            "",
+        ]
+
+        for idx, msg in enumerate(messages, 1):
+            out_lines.append(f"## {idx}. {msg['role']}（{msg['time']}）")
+            out_lines.append("")
+            if msg["tools"]:
+                tools_str = ", ".join(f"`{name}`" for name in msg["tools"])
+                out_lines.append(f"> 调用工具：{tools_str}")
+                out_lines.append("")
+            if msg["text"]:
+                out_lines.append(msg["text"])
+                out_lines.append("")
+            if msg["media"]:
+                out_lines.append("**附带媒体文件：**")
+                for uri in msg["media"]:
+                    if do_copy_media and out_path is not None and not uri.startswith("/"):
+                        out_lines.append(f"- [{Path(uri).name}](./{uri})")
+                    else:
+                        out_lines.append(f"- `{uri}`")
+                out_lines.append("")
+            out_lines.append("---")
+            out_lines.append("")
+
+        rendered = "\n".join(out_lines)
+
+    clipboard_tool = ""
+    if do_copy:
+        clipboard_tool = copy_to_clipboard(rendered)
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+
+    size_bytes = len(rendered.encode("utf-8"))
+    parts = [
+        f"OK surface={surface}",
+        f"source={src_path}",
+        f"out={out_path}" if out_path is not None else "out=clipboard",
+        f"format={fmt}",
+        f"total={len(messages)}",
+        f"user={user_cnt}",
+        f"assistant={asst_cnt}",
+        f"redactions={redactions}",
+        f"copied_media={copied_media}",
+        f"bytes={size_bytes}",
     ]
-
-    for idx, msg in enumerate(messages, 1):
-        out_lines.append(f"## {idx}. {msg['role']}（{msg['time']}）")
-        out_lines.append("")
-        if msg["tools"]:
-            tools_str = ", ".join(f"`{name}`" for name in msg["tools"])
-            out_lines.append(f"> 调用工具：{tools_str}")
-            out_lines.append("")
-        if msg["text"]:
-            out_lines.append(msg["text"])
-            out_lines.append("")
-        if msg["media"]:
-            out_lines.append("**附带媒体文件：**")
-            for uri in msg["media"]:
-                if do_copy_media and not uri.startswith("/"):
-                    out_lines.append(f"- [{Path(uri).name}](./{uri})")
-                else:
-                    out_lines.append(f"- `{uri}`")
-            out_lines.append("")
-        out_lines.append("---")
-        out_lines.append("")
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text("\n".join(out_lines), encoding="utf-8")
-
-    size_bytes = out_path.stat().st_size
-    extra = f" media_dir={media_dir}" if media_dir else ""
-    print(
-        f"OK surface={surface} source={src_path} out={out_path} format={fmt} "
-        f"total={len(messages)} user={user_cnt} assistant={asst_cnt} "
-        f"redactions={redactions} copied_media={copied_media} bytes={size_bytes}{extra}"
-    )
+    if clipboard_tool:
+        parts.append(f"clipboard={clipboard_tool}")
+    if media_dir:
+        parts.append(f"media_dir={media_dir}")
+    print(" ".join(parts))
     return 0
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Export a local Antigravity (App or CLI) conversation to Markdown or JSONL."
+        description="Export or copy a local Antigravity (App or CLI) conversation to Markdown or JSONL."
     )
     parser.add_argument(
         "--id",
         dest="conv_id",
         help="Conversation ID (defaults to $ANTIGRAVITY_CONVERSATION_ID).",
+    )
+    parser.add_argument(
+        "--match",
+        help="Find the most recent conversation matching this keyword in user prompts (used when --id is omitted).",
     )
     parser.add_argument(
         "--format",
@@ -388,7 +536,20 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--output",
-        help="Output file or directory (default: ~/Downloads/conversation-<id>.<ext>).",
+        help="Output file or directory (default: ~/Downloads/conversation-<id>.<ext>; omitted when --copy is used alone).",
+    )
+    parser.add_argument(
+        "--copy",
+        action="store_true",
+        help="Copy output to the system clipboard (skips writing a file unless --output is also specified).",
+    )
+    parser.add_argument(
+        "--last",
+        type=int,
+        nargs="?",
+        const=1,
+        metavar="N",
+        help="Export/copy only the last N assistant replies (default: 1, Markdown modes only).",
     )
     parser.add_argument(
         "--redact",
@@ -398,7 +559,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--copy-media",
         action="store_true",
-        help="Copy referenced uploaded media files next to the exported Markdown.",
+        help="Copy referenced uploaded media files next to the exported Markdown (requires file output).",
     )
     parser.add_argument(
         "--list",
@@ -422,34 +583,66 @@ def main() -> int:
     if args.list is not None:
         return list_recent_conversations(brain_dirs, max(1, args.list))
 
-    conv_id = (
-        args.conv_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or ""
-    ).strip()
-    if not conv_id:
+    if args.last is not None and args.last < 1:
+        print("ERROR: --last 必须为大于等于 1 的整数。", file=sys.stderr)
+        return 2
+
+    if args.last is not None and args.format == "jsonl":
+        print("ERROR: --last 仅支持 compact 或 full Markdown 模式，不支持 jsonl。", file=sys.stderr)
+        return 2
+
+    if args.copy_media and args.copy and not args.output:
         print(
-            "ERROR: 未指定 --id 且环境变量 ANTIGRAVITY_CONVERSATION_ID 为空。",
+            "ERROR: --copy-media 需要落盘文件输出，请同时指定 --output 或去掉 --copy。",
             file=sys.stderr,
         )
         return 2
 
     try:
-        surface, src_path = find_transcript_file(brain_dirs, conv_id)
+        if args.conv_id:
+            conv_id = args.conv_id.strip()
+            surface, src_path = find_transcript_file(brain_dirs, conv_id)
+        elif args.match:
+            conv_id, surface, src_path = find_conversation_by_keyword(
+                brain_dirs, args.match
+            )
+        else:
+            conv_id = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+            if not conv_id:
+                print(
+                    "ERROR: 未指定 --id / --match 且环境变量 ANTIGRAVITY_CONVERSATION_ID 为空。",
+                    file=sys.stderr,
+                )
+                return 2
+            surface, src_path = find_transcript_file(brain_dirs, conv_id)
     except FileNotFoundError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    out_path = resolve_output_path(args.output, conv_id, args.format)
-    if args.format == "jsonl":
-        return export_jsonl(surface, src_path, out_path, args.redact)
-    return export_markdown(
-        conv_id=conv_id,
-        surface=surface,
-        src_path=src_path,
-        out_path=out_path,
-        fmt=args.format,
-        do_redact=args.redact,
-        do_copy_media=args.copy_media,
-    )
+    # When --copy is set without --output, write only to clipboard (no file left behind).
+    out_path: Optional[Path]
+    if args.copy and not args.output:
+        out_path = None
+    else:
+        out_path = resolve_output_path(args.output, conv_id, args.format)
+
+    try:
+        if args.format == "jsonl":
+            return export_jsonl(surface, src_path, out_path, args.redact, args.copy)
+        return export_markdown(
+            conv_id=conv_id,
+            surface=surface,
+            src_path=src_path,
+            out_path=out_path,
+            fmt=args.format,
+            do_redact=args.redact,
+            do_copy_media=args.copy_media,
+            do_copy=args.copy,
+            last_n=args.last,
+        )
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -1,22 +1,23 @@
 # agy-conversation-export
 
-A deterministic, zero-dependency Skill collection for exporting local **Google Antigravity (App & CLI `agy`)** conversations to clean Markdown or raw JSONL — without loading transcript contents into the model context.
+A deterministic, zero-dependency Skill & CLI collection for exporting or copying local **Google Antigravity (App & CLI `agy`)** conversations to clean Markdown, system clipboard, or raw JSONL — without loading transcript contents into the model context.
 
 ## Included Skills
 
-- [`skills/conversation-export`](./skills/conversation-export/SKILL.md): Export current or historical local conversations from both Antigravity App (`~/.gemini/antigravity/brain/`) and Antigravity CLI (`~/.gemini/antigravity-cli/brain/`).
+- [`skills/conversation-export`](./skills/conversation-export/SKILL.md): Export or copy current/historical local conversations from both Antigravity App (`~/.gemini/antigravity/brain/`) and Antigravity CLI (`~/.gemini/antigravity-cli/brain/`).
 
 ## Features
 
+- **Copy as Markdown (`--copy`)**: Write clean Markdown directly to your system clipboard (`pbcopy` / `wl-copy` / `xclip` / `xsel` / `clip`) without leaving temporary files behind.
+- **Last N replies (`--last [N]`)**: Copy only the latest assistant reply (clean Markdown body, similar to Claude Code `/copy`) or the last N replies.
+- **Keyword lookup (`--match`)**: Locate the most recent matching local conversation without memorizing UUIDs.
 - **App & CLI dual support**: Automatically discovers transcripts from both `~/.gemini/antigravity/brain/` and `~/.gemini/antigravity-cli/brain/`.
 - **Zero external dependencies**: Uses Python 3 standard library only.
-- **No context bloat**: The agent invokes the local script directly instead of reading large `transcript*.jsonl` files into the prompt window.
-- **Standalone CLI capable**: Can be invoked directly from a terminal without running any AI model.
-- **Flexible formats**:
+- **No context bloat & standalone CLI capable**: Runs deterministically outside the model context; can be triggered via Skill in App/CLI or invoked directly from terminal / Raycast / Shortcuts with 0 tokens.
+- **Flexible formats & privacy helpers**:
   - `compact` (default): User prompts + assistant replies + local timestamps + media references.
   - `full`: Adds tool-call summaries for each assistant turn.
   - `jsonl`: Exports raw `transcript_full.jsonl` (falling back to `transcript.jsonl`).
-- **Optional privacy & offline helpers**:
   - `--redact`: Redacts common passwords, Bearer tokens, and API keys.
   - `--copy-media`: Copies referenced uploaded media files alongside the Markdown and rewrites links to relative paths.
   - `--list [N]`: Lists the most recently modified local conversations across App and CLI.
@@ -51,7 +52,8 @@ Copy `skills/conversation-export` to `%USERPROFILE%\.gemini\config\skills\conver
 
 Trigger via `/conversation-export` or natural language:
 
-- "Export the current conversation"
+- "Copy this conversation as Markdown"
+- "Copy the last reply as Markdown"
 - "Export conversation `<conversation-id>` with redaction and media copied"
 - "List my 15 most recent local conversations"
 
@@ -60,6 +62,12 @@ Trigger via `/conversation-export` or natural language:
 ```bash
 # List recent local conversations (App + CLI)
 python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --list 15
+
+# Copy a conversation as Markdown directly to clipboard (no file created)
+python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --id <conversation-id> --copy
+
+# Match a conversation by keyword and copy its last assistant reply to clipboard
+python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --match "router" --last --copy
 
 # Export a specific conversation to ~/Downloads/conversation-<id>.md
 python3 ~/.gemini/config/skills/conversation-export/scripts/export_conversation.py --id <conversation-id>
