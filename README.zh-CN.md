@@ -145,6 +145,7 @@ python3 "$SCRIPT" --id <conversation-id> --format full --redact --copy-media --o
 ## 工作原理与隐私说明
 
 - **0-Token 拦截机制**：Antigravity 会在请求大模型前执行 `hooks/pre_invocation_hook.py`。普通对话消息会立即放行（返回 `{}`）；以 `!copy`、`!copy-last`、`!export`、`!export-list` 开头的命令会本地执行 `export_conversation.py` 并返回 `terminationBehavior: "terminate"`，完全跳过模型推理。
+- **纯净导出（自动过滤触发命令）**：Markdown 导出（`compact` / `full`）会自动过滤被 Hook 拦截的孤立触发命令（如 `!export`、`!copy`），避免导出命令本身污染对话记录；`--format jsonl` 保持原始日志完整不变。
 - **100% 本地运行**：脚本不发起任何网络请求，所有解析、导出与剪贴板操作均在本机完成。
 - **脱敏说明**：`--redact` 采用保守正则匹配常见敏感模式（如 `密码:`、`password=`、`token:`、`Bearer ...`、`sk-...`、`ghp_...`、`AKIA...`），无法保证覆盖所有自定义凭据格式，公开分享前仍建议人工复核。
 

@@ -145,6 +145,7 @@ python3 "$SCRIPT" --id <conversation-id> --format full --redact --copy-media --o
 ## How It Works & Privacy
 
 - **0-Token Interception**: Antigravity invokes `hooks/pre_invocation_hook.py` before sending your prompt to the model. Normal messages pass through immediately (`{}`). Messages starting with `!copy`, `!copy-last`, `!export`, or `!export-list` run `export_conversation.py` locally and return `terminationBehavior: "terminate"`, skipping the LLM call completely.
+- **Clean Exports (No Command Noise)**: Markdown exports (`compact` / `full`) automatically exclude orphaned hook trigger turns (`!export`, `!copy`, etc.) so the export command itself does not appear in the exported transcript, while `--format jsonl` keeps the raw transcript untouched.
 - **100% Local**: No network requests are ever made. All transcript parsing and exporting happen strictly on your machine.
 - **Redaction Disclaimer**: `--redact` uses conservative regular expressions to mask common credential patterns (`password=`, `token:`, `Bearer ...`, `sk-...`, `ghp_...`, `AKIA...`). Always review exported files before sharing publicly.
 

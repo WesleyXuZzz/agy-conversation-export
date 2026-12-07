@@ -22,6 +22,8 @@ DEFAULT_BRAIN_CANDIDATES: List[Tuple[str, Path]] = [
 ]
 DEFAULT_OUTPUT_DIR = Path.home() / "Downloads"
 LOCAL_TZ = datetime.now().astimezone().tzinfo
+# Keep in sync with TRIGGER_COMMANDS in hooks/pre_invocation_hook.py.
+HOOK_TRIGGER_COMMANDS = {"!copy", "!copy-last", "!export", "!export-list"}
 
 
 def detect_lang() -> str:
@@ -102,6 +104,31 @@ def extract_user_text(content: str) -> str:
     if m:
         return m.group(1).strip()
     return content.strip()
+
+
+def is_hook_command(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped or not stripped.startswith("!"):
+        return False
+    first_word = stripped.split(None, 1)[0].lower()
+    return first_word in HOOK_TRIGGER_COMMANDS
+
+
+def filter_hook_command_messages(
+    messages: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Drop orphaned user messages intercepted by the export PreInvocation hook."""
+    filtered: List[Dict[str, Any]] = []
+    total = len(messages)
+    for idx, msg in enumerate(messages):
+        if msg["role"] == "user" and is_hook_command(msg["text"]):
+            next_is_assistant = (
+                idx + 1 < total and messages[idx + 1]["role"] == "assistant"
+            )
+            if not next_is_assistant:
+                continue
+        filtered.append(msg)
+    return filtered
 
 
 def redact_text(text: str) -> Tuple[str, int]:
@@ -197,6 +224,7 @@ def iter_conversation_entries(
 
             mtime = src.stat().st_mtime
             preview = ""
+            fallback_preview = ""
             try:
                 with src.open("r", encoding="utf-8") as f:
                     for raw in f:
@@ -208,9 +236,16 @@ def iter_conversation_entries(
                             rec.get("type") == "USER_INPUT"
                             and rec.get("source") == "USER_EXPLICIT"
                         ):
-                            preview = extract_user_text(rec.get("content", ""))
-                            preview = " ".join(preview.split())[:80]
+                            text = extract_user_text(rec.get("content", ""))
+                            compact = " ".join(text.split())[:80]
+                            if not fallback_preview and compact:
+                                fallback_preview = compact
+                            if is_hook_command(text):
+                                continue
+                            preview = compact
                             break
+                if not preview:
+                    preview = fallback_preview
             except Exception:
                 preview = msg_i18n("(读取预览失败)", "(failed to read preview)")
 
@@ -257,7 +292,7 @@ def find_conversation_by_keyword(
 
     kw = keyword.lower().strip()
     for _, surface, conv_id, src, _, preview in entries:
-        if kw in preview.lower():
+        if preview and not is_hook_command(preview) and kw in preview.lower():
             return conv_id, surface, src
         # Fallback: scan user inputs in the transcript for a match
         try:
@@ -273,6 +308,8 @@ def find_conversation_by_keyword(
                         and rec.get("source") == "USER_EXPLICIT"
                     ):
                         text = extract_user_text(rec.get("content", ""))
+                        if is_hook_command(text):
+                            continue
                         if kw in text.lower():
                             return conv_id, surface, src
                         checked_msgs += 1
@@ -419,8 +456,6 @@ def export_markdown(
     last_n: Optional[int],
 ) -> int:
     messages: List[Dict[str, Any]] = []
-    first_time = ""
-    last_time = ""
 
     with src_path.open("r", encoding="utf-8") as f:
         for raw in f:
@@ -446,8 +481,6 @@ def export_markdown(
                 ]
                 if text or media:
                     ts = format_time(created_at)
-                    first_time = first_time or ts
-                    last_time = ts
                     messages.append(
                         {
                             "role": "user",
@@ -466,8 +499,6 @@ def export_markdown(
                 ]
                 if text or (fmt == "full" and tool_names and last_n is None):
                     ts = format_time(created_at)
-                    first_time = first_time or ts
-                    last_time = ts
                     messages.append(
                         {
                             "role": "assistant",
@@ -477,6 +508,10 @@ def export_markdown(
                             "tools": tool_names if fmt == "full" else [],
                         }
                     )
+
+    messages = filter_hook_command_messages(messages)
+    first_time = messages[0]["time"] if messages else ""
+    last_time = messages[-1]["time"] if messages else ""
 
     if last_n is not None:
         assistant_msgs = [m for m in messages if m["role"] == "assistant" and m["text"]]
@@ -514,6 +549,7 @@ def export_markdown(
     if last_n == 1 and do_copy and out_path is None:
         rendered = messages[0]["text"] + "\n"
     else:
+        time_range = f"{first_time} ~ {last_time}" if (first_time or last_time) else "-"
         if lang == "zh":
             out_lines: List[str] = [
                 f"# 对话导出：{conv_id}",
@@ -523,7 +559,7 @@ def export_markdown(
                 f"- **导出模式**：`{fmt}`"
                 + (f"（最近 {len(messages)} 条助手回复）" if last_n is not None else "")
                 + ("（已脱敏）" if do_redact else ""),
-                f"- **起止时间**：{first_time} ~ {last_time}",
+                f"- **起止时间**：{time_range}",
                 f"- **消息总数**：{len(messages)} 条（用户 {user_cnt} 条 / 助手 {asst_cnt} 条）",
                 "",
                 "---",
@@ -543,7 +579,7 @@ def export_markdown(
                 f"- **Conversation ID**: `{conv_id}`",
                 f"- **Client**: `{surface}` (`{src_path.name}`)",
                 f"- **Format**: `{fmt}`{mode_suffix}",
-                f"- **Time Range**: {first_time} ~ {last_time}",
+                f"- **Time Range**: {time_range}",
                 f"- **Messages**: {len(messages)} total ({user_cnt} user / {asst_cnt} assistant)",
                 "",
                 "---",

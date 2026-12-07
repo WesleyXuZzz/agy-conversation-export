@@ -177,6 +177,36 @@ class TestExporter(unittest.TestCase):
             t1 = brain / "conv-alpha" / ".system_generated" / "logs" / "transcript_full.jsonl"
             _write_sample_transcript(t1)
 
+            # Newer conversation containing a leading hook command + '!copy --match "router"'
+            # must NOT self-match on --match "router", and --list preview should skip leading hook commands.
+            t2 = brain / "conv-beta" / ".system_generated" / "logs" / "transcript_full.jsonl"
+            t2.parent.mkdir(parents=True, exist_ok=True)
+            t2_records = [
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "created_at": "2026-07-04T11:00:00Z",
+                    "content": "<USER_REQUEST>\n!export-list\n</USER_REQUEST>",
+                },
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "created_at": "2026-07-04T11:00:05Z",
+                    "content": "<USER_REQUEST>\nDaily standup notes\n</USER_REQUEST>",
+                },
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "created_at": "2026-07-04T11:00:10Z",
+                    "content": '<USER_REQUEST>\n!copy --match "router"\n</USER_REQUEST>',
+                },
+            ]
+            with t2.open("w", encoding="utf-8") as f:
+                for rec in t2_records:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            os.utime(t1, (1000, 1000))
+            os.utime(t2, (2000, 2000))
+
             conv_id, surface, src = exporter.find_conversation_by_keyword(
                 [("custom", brain)], "router"
             )
@@ -188,8 +218,12 @@ class TestExporter(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = exporter.list_recent_conversations([("custom", brain)], 5)
             self.assertEqual(rc, 0)
-            self.assertIn("conv-alpha", buf.getvalue())
-            self.assertIn("OK listed=1 total_available=1", buf.getvalue())
+            list_out = buf.getvalue()
+            self.assertIn("conv-alpha", list_out)
+            self.assertIn("conv-beta", list_out)
+            self.assertIn("Daily standup notes", list_out)
+            self.assertNotIn("!export-list", list_out)
+            self.assertIn("OK listed=2 total_available=2", list_out)
 
     def test_jsonl_export_and_copy_media(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -273,6 +307,122 @@ class TestExporter(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2)
             self.assertIn("ERROR:", proc.stderr)
+
+    def test_filter_orphaned_hook_commands_in_markdown(self) -> None:
+        self.assertEqual(exporter.HOOK_TRIGGER_COMMANDS, hook.TRIGGER_COMMANDS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            transcript = (
+                tmp_path
+                / "conv-cmd"
+                / ".system_generated"
+                / "logs"
+                / "transcript_full.jsonl"
+            )
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            records = [
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "created_at": "2026-07-04T10:00:00Z",
+                    "content": "<USER_REQUEST>\nHello\n</USER_REQUEST>",
+                },
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "created_at": "2026-07-04T10:00:05Z",
+                    "content": "Hi there.",
+                    "tool_calls": [],
+                },
+                # Mid-conversation orphaned !copy (intercepted by hook, no assistant reply)
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "created_at": "2026-07-04T10:01:00Z",
+                    "content": "<USER_REQUEST>\n!copy\n</USER_REQUEST>",
+                },
+                # User message starting with !export that DID get an assistant reply (kept)
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "created_at": "2026-07-04T10:02:00Z",
+                    "content": "<USER_REQUEST>\n!export how does this command work?\n</USER_REQUEST>",
+                },
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "created_at": "2026-07-04T10:02:10Z",
+                    "content": "It exports the conversation.",
+                    "tool_calls": [],
+                },
+                # Trailing !export command (intercepted by hook, must be dropped)
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "created_at": "2026-07-04T10:59:45Z",
+                    "content": "<USER_REQUEST>\n!export --format compact\n</USER_REQUEST>",
+                },
+            ]
+            with transcript.open("w", encoding="utf-8") as f:
+                for rec in records:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+            out_md = tmp_path / "filtered.md"
+            with mock.patch.dict(os.environ, {"AGY_EXPORT_LANG": "en"}, clear=False):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = exporter.export_markdown(
+                        conv_id="conv-cmd",
+                        surface="app",
+                        src_path=transcript,
+                        out_path=out_md,
+                        fmt="compact",
+                        do_redact=False,
+                        do_copy_media=False,
+                        do_copy=False,
+                        last_n=None,
+                    )
+            self.assertEqual(rc, 0)
+            self.assertIn("total=4 user=2 assistant=2", buf.getvalue())
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertNotIn("\n!copy\n", md_text)
+            self.assertNotIn("!export --format compact", md_text)
+            self.assertIn("!export how does this command work?", md_text)
+            # Time range must end at the last real assistant reply, not the trailing !export
+            self.assertIn(exporter.format_time("2026-07-04T10:02:10Z"), md_text)
+            self.assertNotIn(exporter.format_time("2026-07-04T10:59:45Z"), md_text)
+
+            # Raw JSONL export keeps all lines untouched
+            out_jsonl = tmp_path / "raw.jsonl"
+            buf_jsonl = io.StringIO()
+            with redirect_stdout(buf_jsonl):
+                rc_jsonl = exporter.export_jsonl("app", transcript, out_jsonl, False, False)
+            self.assertEqual(rc_jsonl, 0)
+            self.assertIn("lines=6", buf_jsonl.getvalue())
+            self.assertIn("!export --format compact", out_jsonl.read_text(encoding="utf-8"))
+
+            # Conversation containing only !export handles empty result gracefully
+            only_cmd = tmp_path / "only_cmd.jsonl"
+            only_cmd.write_text(json.dumps(records[-1]) + "\n", encoding="utf-8")
+            out_empty = tmp_path / "empty.md"
+            with mock.patch.dict(os.environ, {"AGY_EXPORT_LANG": "en"}, clear=False):
+                buf_empty = io.StringIO()
+                with redirect_stdout(buf_empty):
+                    rc_empty = exporter.export_markdown(
+                        conv_id="conv-empty",
+                        surface="app",
+                        src_path=only_cmd,
+                        out_path=out_empty,
+                        fmt="compact",
+                        do_redact=False,
+                        do_copy_media=False,
+                        do_copy=False,
+                        last_n=None,
+                    )
+            self.assertEqual(rc_empty, 0)
+            self.assertIn("total=0 user=0 assistant=0", buf_empty.getvalue())
+            self.assertIn("- **Time Range**: -", out_empty.read_text(encoding="utf-8"))
 
 
 class TestPreInvocationHook(unittest.TestCase):
@@ -407,8 +557,25 @@ class TestPreInvocationHook(unittest.TestCase):
             out_dir.mkdir()
             out_file = out_dir / "exported file.md"
 
+            # Simulate Antigravity writing the triggering !export turn to the transcript
+            # before invoking the PreInvocation hook.
+            trigger_cmd = f'!export --output "{out_file}"'
+            with transcript.open("a", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "source": "USER_EXPLICIT",
+                            "created_at": "2026-07-04T10:59:45Z",
+                            "content": f"<USER_REQUEST>\n{trigger_cmd}\n</USER_REQUEST>",
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+
             payload = {
-                "lastUserInput": f'!export --output "{out_file}"',
+                "lastUserInput": trigger_cmd,
                 "conversationId": "conv-e2e",
                 "transcriptPath": str(transcript),
             }
@@ -426,6 +593,7 @@ class TestPreInvocationHook(unittest.TestCase):
             self.assertIn("Conversation exported", msg)
             self.assertIn("exported file.md", msg)
             self.assertTrue(out_file.is_file())
+            self.assertNotIn(trigger_cmd, out_file.read_text(encoding="utf-8"))
 
             # Error path returns errorMessage + terminate
             err_payload = {

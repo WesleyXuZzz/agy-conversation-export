@@ -14,7 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unit test suite (`tests/test_export_and_hook.py`), GitHub Actions CI workflow (`.github/workflows/ci.yml`), and `.gitignore`.
 
 ### Changed
+- Markdown exports (`compact` / `full`) automatically exclude orphaned `PreInvocation` hook trigger commands (`!copy`, `!copy-last`, `!export`, `!export-list`) and recompute the exported time range (`--format jsonl` remains raw).
 - Updated CLI help text and docstring in `export_conversation.py` to reflect App, CLI & IDE support consistently.
+
+### Fixed
+- Prevented `--match` keyword lookup and `--list` previews from matching or displaying hook trigger commands (e.g., in-chat `!copy --match "..."` no longer self-matches the current conversation).
 
 ## [0.1.0] - 2026-12-03
 
