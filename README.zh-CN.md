@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/WesleyXuZzz/agy-conversation-export/actions/workflows/ci.yml/badge.svg)](https://github.com/WesleyXuZzz/agy-conversation-export/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/)
 
 [English](README.md) | 简体中文
 
@@ -29,7 +29,7 @@
 
 ## 环境要求与兼容性
 
-- **Python**：3.9+（仅依赖标准库，无需 `pip install`）。
+- **Python**：3.11+（仅依赖标准库，无需 `pip install`）。
 - **操作系统与剪贴板支持**：
   - **macOS**：使用系统内置 `pbcopy` 与 `osascript`（通知横幅）。
   - **Linux**：使用 `wl-copy`（Wayland）、`xclip` 或 `xsel`（X11）；如需使用 `--copy` / `!copy`，请先安装其中之一。

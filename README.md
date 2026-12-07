@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/WesleyXuZzz/agy-conversation-export/actions/workflows/ci.yml/badge.svg)](https://github.com/WesleyXuZzz/agy-conversation-export/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/)
 
 English | [简体中文](README.zh-CN.md)
 
@@ -29,7 +29,7 @@ An all-in-one **Google Antigravity Plugin** (0-Token `PreInvocation` Hook + Skil
 
 ## Requirements & Compatibility
 
-- **Python**: 3.9+ (standard library only, no `pip install` needed).
+- **Python**: 3.11+ (standard library only, no `pip install` needed).
 - **OS & Clipboard Support**:
   - **macOS**: Uses built-in `pbcopy` and `osascript` (for notification banners).
   - **Linux**: Uses `wl-copy` (Wayland), `xclip`, or `xsel` (X11) — install one of them if using `--copy` / `!copy`.
