@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Deterministic local exporter for Antigravity (App & CLI) conversation transcripts."""
+"""Deterministic local exporter for Antigravity (App, CLI & IDE) conversation transcripts."""
 
 import argparse
 import json
+import locale
 import os
 import platform
 import re
@@ -21,6 +22,31 @@ DEFAULT_BRAIN_CANDIDATES: List[Tuple[str, Path]] = [
 ]
 DEFAULT_OUTPUT_DIR = Path.home() / "Downloads"
 LOCAL_TZ = datetime.now().astimezone().tzinfo
+
+
+def detect_lang() -> str:
+    """Detect output language ('zh' or 'en') via AGY_EXPORT_LANG or system locale."""
+    override = (os.environ.get("AGY_EXPORT_LANG") or "").strip().lower()
+    if override:
+        if override.startswith("zh"):
+            return "zh"
+        if override.startswith("en"):
+            return "en"
+
+    for key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        val = (os.environ.get(key) or "").strip().lower()
+        if val:
+            return "zh" if val.startswith("zh") else "en"
+
+    try:
+        sys_loc = (locale.getlocale()[0] or "").lower()
+    except Exception:
+        sys_loc = ""
+    return "zh" if sys_loc.startswith("zh") else "en"
+
+
+def msg_i18n(zh: str, en: str) -> str:
+    return zh if detect_lang() == "zh" else en
 
 USER_REQUEST_RE = re.compile(
     r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL
@@ -121,13 +147,24 @@ def copy_to_clipboard(text: str) -> str:
         last_err = proc.stderr.decode("utf-8", errors="replace").strip()
 
     if last_err:
-        raise RuntimeError(f"写入剪贴板失败: {last_err}")
+        raise RuntimeError(
+            msg_i18n(
+                f"写入剪贴板失败: {last_err}",
+                f"Failed to write to clipboard: {last_err}",
+            )
+        )
     if blocked_path:
         raise RuntimeError(
-            f"当前执行环境禁止运行 {blocked_path}（可能受沙盒限制），请在沙盒外重试。"
+            msg_i18n(
+                f"当前执行环境禁止运行 {blocked_path}（可能受沙盒限制），请在沙盒外重试。",
+                f"Execution of {blocked_path} is blocked by the current environment (likely sandboxed); retry outside the sandbox.",
+            )
         )
     raise RuntimeError(
-        f"未找到可用的系统剪贴板命令（当前系统: {system}）"
+        msg_i18n(
+            f"未找到可用的系统剪贴板命令（当前系统: {system}）",
+            f"No supported system clipboard command found (OS: {system})",
+        )
     )
 
 
@@ -175,7 +212,7 @@ def iter_conversation_entries(
                             preview = " ".join(preview.split())[:80]
                             break
             except Exception:
-                preview = "(读取预览失败)"
+                preview = msg_i18n("(读取预览失败)", "(failed to read preview)")
 
             ts = datetime.fromtimestamp(mtime, tz=LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
             entries.append((mtime, surface, child.name, src, ts, preview))
@@ -198,7 +235,10 @@ def find_transcript_file(
             return surface, compact_path
         checked.append(str(log_dir))
     raise FileNotFoundError(
-        f"未找到对话 {conv_id} 的日志文件（已检查目录: {', '.join(checked)}）"
+        msg_i18n(
+            f"未找到对话 {conv_id} 的日志文件（已检查目录: {', '.join(checked)}）",
+            f"Transcript file not found for conversation {conv_id} (checked: {', '.join(checked)})",
+        )
     )
 
 
@@ -208,7 +248,12 @@ def find_conversation_by_keyword(
     existing_dirs, entries = iter_conversation_entries(brain_dirs)
     if existing_dirs == 0:
         dirs_str = ", ".join(str(p) for _, p in brain_dirs)
-        raise FileNotFoundError(f"未找到可用的 brain 目录: {dirs_str}")
+        raise FileNotFoundError(
+            msg_i18n(
+                f"未找到可用的 brain 目录: {dirs_str}",
+                f"No available brain directories found: {dirs_str}",
+            )
+        )
 
     kw = keyword.lower().strip()
     for _, surface, conv_id, src, _, preview in entries:
@@ -236,7 +281,12 @@ def find_conversation_by_keyword(
         except Exception:
             continue
 
-    raise FileNotFoundError(f"未找到包含关键词 {keyword!r} 的本机对话")
+    raise FileNotFoundError(
+        msg_i18n(
+            f"未找到包含关键词 {keyword!r} 的本机对话",
+            f"No local conversation found matching keyword {keyword!r}",
+        )
+    )
 
 
 def resolve_output_path(
@@ -261,7 +311,14 @@ def list_recent_conversations(
     existing_dirs, entries = iter_conversation_entries(brain_dirs)
     if existing_dirs == 0:
         dirs_str = ", ".join(str(p) for _, p in brain_dirs)
-        print(f"ERROR: 未找到可用的 brain 目录: {dirs_str}", file=sys.stderr)
+        print(
+            "ERROR: "
+            + msg_i18n(
+                f"未找到可用的 brain 目录: {dirs_str}",
+                f"No available brain directories found: {dirs_str}",
+            ),
+            file=sys.stderr,
+        )
         return 1
 
     for idx, (_, surface, conv_id, _, ts, preview) in enumerate(entries[:limit], 1):
@@ -393,7 +450,7 @@ def export_markdown(
                     last_time = ts
                     messages.append(
                         {
-                            "role": "用户",
+                            "role": "user",
                             "time": ts,
                             "text": text,
                             "media": media,
@@ -413,7 +470,7 @@ def export_markdown(
                     last_time = ts
                     messages.append(
                         {
-                            "role": "助手",
+                            "role": "assistant",
                             "time": ts,
                             "text": text,
                             "media": [],
@@ -422,9 +479,16 @@ def export_markdown(
                     )
 
     if last_n is not None:
-        assistant_msgs = [m for m in messages if m["role"] == "助手" and m["text"]]
+        assistant_msgs = [m for m in messages if m["role"] == "assistant" and m["text"]]
         if not assistant_msgs:
-            print("ERROR: 该对话中没有可导出的助手正文回复。", file=sys.stderr)
+            print(
+                "ERROR: "
+                + msg_i18n(
+                    "该对话中没有可导出的助手正文回复。",
+                    "No assistant text replies found in this conversation.",
+                ),
+                file=sys.stderr,
+            )
             return 1
         messages = assistant_msgs[-last_n:]
         first_time = messages[0]["time"]
@@ -442,42 +506,74 @@ def export_markdown(
     if do_copy_media and out_path is not None:
         copied_media, media_dir = copy_media_files(messages, out_path)
 
-    user_cnt = sum(1 for m in messages if m["role"] == "用户")
-    asst_cnt = sum(1 for m in messages if m["role"] == "助手")
+    user_cnt = sum(1 for m in messages if m["role"] == "user")
+    asst_cnt = sum(1 for m in messages if m["role"] == "assistant")
+    lang = detect_lang()
 
     # Single-reply copy mode: emit clean Markdown body directly (like Claude Code /copy).
     if last_n == 1 and do_copy and out_path is None:
         rendered = messages[0]["text"] + "\n"
     else:
-        out_lines: List[str] = [
-            f"# 对话导出：{conv_id}",
-            "",
-            f"- **对话 ID**：`{conv_id}`",
-            f"- **来源客户端**：`{surface}`（`{src_path.name}`）",
-            f"- **导出模式**：`{fmt}`"
-            + (f"（最近 {len(messages)} 条助手回复）" if last_n is not None else "")
-            + ("（已脱敏）" if do_redact else ""),
-            f"- **起止时间**：{first_time} ~ {last_time}",
-            f"- **消息总数**：{len(messages)} 条（用户 {user_cnt} 条 / 助手 {asst_cnt} 条）",
-            "",
-            "---",
-            "",
-        ]
+        if lang == "zh":
+            out_lines: List[str] = [
+                f"# 对话导出：{conv_id}",
+                "",
+                f"- **对话 ID**：`{conv_id}`",
+                f"- **来源客户端**：`{surface}`（`{src_path.name}`）",
+                f"- **导出模式**：`{fmt}`"
+                + (f"（最近 {len(messages)} 条助手回复）" if last_n is not None else "")
+                + ("（已脱敏）" if do_redact else ""),
+                f"- **起止时间**：{first_time} ~ {last_time}",
+                f"- **消息总数**：{len(messages)} 条（用户 {user_cnt} 条 / 助手 {asst_cnt} 条）",
+                "",
+                "---",
+                "",
+            ]
+        else:
+            mode_notes: List[str] = []
+            if last_n is not None:
+                reply_word = "reply" if len(messages) == 1 else "replies"
+                mode_notes.append(f"last {len(messages)} assistant {reply_word}")
+            if do_redact:
+                mode_notes.append("redacted")
+            mode_suffix = f" ({', '.join(mode_notes)})" if mode_notes else ""
+            out_lines = [
+                f"# Conversation Export: {conv_id}",
+                "",
+                f"- **Conversation ID**: `{conv_id}`",
+                f"- **Client**: `{surface}` (`{src_path.name}`)",
+                f"- **Format**: `{fmt}`{mode_suffix}",
+                f"- **Time Range**: {first_time} ~ {last_time}",
+                f"- **Messages**: {len(messages)} total ({user_cnt} user / {asst_cnt} assistant)",
+                "",
+                "---",
+                "",
+            ]
 
         for idx, msg in enumerate(messages, 1):
-            out_lines.append(f"## {idx}. {msg['role']}（{msg['time']}）")
+            if lang == "zh":
+                role_label = "用户" if msg["role"] == "user" else "助手"
+                out_lines.append(f"## {idx}. {role_label}（{msg['time']}）")
+            else:
+                role_label = "User" if msg["role"] == "user" else "Assistant"
+                out_lines.append(f"## {idx}. {role_label} ({msg['time']})")
             out_lines.append("")
             if msg["tools"]:
                 tools_str = ", ".join(f"`{name}`" for name in msg["tools"])
-                out_lines.append(f"> 调用工具：{tools_str}")
+                if lang == "zh":
+                    out_lines.append(f"> 调用工具：{tools_str}")
+                else:
+                    out_lines.append(f"> Tool calls: {tools_str}")
                 out_lines.append("")
             if msg["text"]:
                 out_lines.append(msg["text"])
                 out_lines.append("")
             if msg["media"]:
-                out_lines.append("**附带媒体文件：**")
+                out_lines.append(
+                    "**附带媒体文件：**" if lang == "zh" else "**Attached Media:**"
+                )
                 for uri in msg["media"]:
-                    if do_copy_media and out_path is not None and not uri.startswith("/"):
+                    if do_copy_media and out_path is not None and not Path(uri).is_absolute():
                         out_lines.append(f"- [{Path(uri).name}](./{uri})")
                     else:
                         out_lines.append(f"- `{uri}`")
@@ -518,7 +614,7 @@ def export_markdown(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Export or copy a local Antigravity (App or CLI) conversation to Markdown or JSONL."
+        description="Export or copy a local Antigravity (App, CLI, or IDE) conversation to Markdown or JSONL."
     )
     parser.add_argument(
         "--id",
@@ -568,7 +664,7 @@ def parse_args() -> argparse.Namespace:
         nargs="?",
         const=15,
         metavar="N",
-        help="List the N most recently modified local conversations across App & CLI (default: 15).",
+        help="List the N most recently modified local conversations across App, CLI & IDE (default: 15).",
     )
     parser.add_argument(
         "--brain-dir",
@@ -588,17 +684,46 @@ def main() -> int:
     if args.list is not None:
         return list_recent_conversations(brain_dirs, max(1, args.list))
 
+    if args.match is not None and not args.match.strip():
+        print(
+            "ERROR: "
+            + msg_i18n(
+                "--match 关键词不能为空。",
+                "--match keyword must not be empty.",
+            ),
+            file=sys.stderr,
+        )
+        return 2
+
     if args.last is not None and args.last < 1:
-        print("ERROR: --last 必须为大于等于 1 的整数。", file=sys.stderr)
+        print(
+            "ERROR: "
+            + msg_i18n(
+                "--last 必须为大于等于 1 的整数。",
+                "--last must be an integer greater than or equal to 1.",
+            ),
+            file=sys.stderr,
+        )
         return 2
 
     if args.last is not None and args.format == "jsonl":
-        print("ERROR: --last 仅支持 compact 或 full Markdown 模式，不支持 jsonl。", file=sys.stderr)
+        print(
+            "ERROR: "
+            + msg_i18n(
+                "--last 仅支持 compact 或 full Markdown 模式，不支持 jsonl。",
+                "--last is only supported with compact or full Markdown formats, not jsonl.",
+            ),
+            file=sys.stderr,
+        )
         return 2
 
     if args.copy_media and args.copy and not args.output:
         print(
-            "ERROR: --copy-media 需要落盘文件输出，请同时指定 --output 或去掉 --copy。",
+            "ERROR: "
+            + msg_i18n(
+                "--copy-media 需要落盘文件输出，请同时指定 --output 或去掉 --copy。",
+                "--copy-media requires file output; specify --output or omit --copy.",
+            ),
             file=sys.stderr,
         )
         return 2
@@ -612,7 +737,12 @@ def main() -> int:
             elif t_path.is_file():
                 src_path = t_path
             else:
-                raise FileNotFoundError(f"指定的 transcript 文件不存在: {t_path}")
+                raise FileNotFoundError(
+                    msg_i18n(
+                        f"指定的 transcript 文件不存在: {t_path}",
+                        f"Specified transcript file does not exist: {t_path}",
+                    )
+                )
 
             conv_id = (
                 args.conv_id
@@ -640,7 +770,11 @@ def main() -> int:
             conv_id = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
             if not conv_id:
                 print(
-                    "ERROR: 未指定 --id / --match 且环境变量 ANTIGRAVITY_CONVERSATION_ID 为空。",
+                    "ERROR: "
+                    + msg_i18n(
+                        "未指定 --id / --match 且环境变量 ANTIGRAVITY_CONVERSATION_ID 为空。",
+                        "Neither --id nor --match was specified, and ANTIGRAVITY_CONVERSATION_ID is unset.",
+                    ),
                     file=sys.stderr,
                 )
                 return 2

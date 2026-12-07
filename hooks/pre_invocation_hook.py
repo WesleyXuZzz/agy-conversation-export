@@ -12,8 +12,10 @@ before any LLM call (0 tokens), injecting the result step directly.
 """
 
 import json
+import locale
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -28,6 +30,31 @@ EXPORTER_SCRIPT = (
 )
 
 TRIGGER_COMMANDS = {"!copy", "!copy-last", "!export", "!export-list"}
+
+
+def detect_lang() -> str:
+    """Detect output language ('zh' or 'en') via AGY_EXPORT_LANG or system locale."""
+    override = (os.environ.get("AGY_EXPORT_LANG") or "").strip().lower()
+    if override:
+        if override.startswith("zh"):
+            return "zh"
+        if override.startswith("en"):
+            return "en"
+
+    for key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        val = (os.environ.get(key) or "").strip().lower()
+        if val:
+            return "zh" if val.startswith("zh") else "en"
+
+    try:
+        sys_loc = (locale.getlocale()[0] or "").lower()
+    except Exception:
+        sys_loc = ""
+    return "zh" if sys_loc.startswith("zh") else "en"
+
+
+def msg_i18n(zh: str, en: str) -> str:
+    return zh if detect_lang() == "zh" else en
 
 
 def respond_passthrough() -> int:
@@ -82,9 +109,19 @@ def parse_trigger(text: str) -> Optional[Tuple[str, List[str]]]:
     try:
         tokens = shlex.split(stripped)
     except ValueError as exc:
-        raise ValueError(f"命令参数引号不匹配: {exc}") from exc
+        raise ValueError(
+            msg_i18n(f"命令参数引号不匹配: {exc}", f"Unmatched quote in arguments: {exc}")
+        ) from exc
 
     return tokens[0].lower(), tokens[1:]
+
+
+def _has_flag(args: List[str], *flags: str) -> bool:
+    for arg in args:
+        for flag in flags:
+            if arg == flag or arg.startswith(flag + "="):
+                return True
+    return False
 
 
 def build_exporter_args(
@@ -99,7 +136,7 @@ def build_exporter_args(
         if rest and rest[0].isdigit():
             args.extend(["--list", rest[0]])
             args.extend(rest[1:])
-        elif "--list" in rest:
+        elif _has_flag(rest, "--list"):
             args.extend(rest)
         else:
             args.extend(["--list", "15"])
@@ -108,24 +145,22 @@ def build_exporter_args(
 
     if cmd == "!copy":
         args.extend(rest)
-        if "--copy" not in args:
+        if not _has_flag(args, "--copy"):
             args.append("--copy")
     elif cmd == "!copy-last":
         if rest and rest[0].isdigit():
             args.extend(["--last", rest[0]])
             args.extend(rest[1:])
         else:
-            if "--last" not in rest:
+            if not _has_flag(rest, "--last"):
                 args.extend(["--last", "1"])
             args.extend(rest)
-        if "--copy" not in args:
+        if not _has_flag(args, "--copy"):
             args.append("--copy")
     elif cmd == "!export":
         args.extend(rest)
 
-    has_target = any(
-        flag in args for flag in ("--id", "--match", "--list", "--transcript")
-    )
+    has_target = _has_flag(args, "--id", "--match", "--list", "--transcript")
     if not has_target:
         if transcript_path:
             args.extend(["--transcript", transcript_path])
@@ -135,15 +170,21 @@ def build_exporter_args(
     return args
 
 
+OK_KV_KEY_RE = re.compile(r"(?:^|\s)([a-z_]+)=")
+
+
 def parse_ok_line(stdout: str) -> Dict[str, str]:
     kv: Dict[str, str] = {}
     for line in reversed(stdout.splitlines()):
         line = line.strip()
         if line.startswith("OK "):
-            for token in line[3:].split():
-                if "=" in token:
-                    k, v = token.split("=", 1)
-                    kv[k] = v
+            body = line[3:]
+            matches = list(OK_KV_KEY_RE.finditer(body))
+            for idx, m in enumerate(matches):
+                key = m.group(1)
+                val_start = m.end()
+                val_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
+                kv[key] = body[val_start:val_end].strip()
             break
     return kv
 
@@ -176,34 +217,68 @@ def notify_macos(title: str, message: str) -> None:
 
 def format_notification(cmd: str, stdout: str) -> Tuple[str, str]:
     kv = parse_ok_line(stdout)
+    lang = detect_lang()
     if cmd == "!export-list":
         listed = kv.get("listed", "?")
-        return "Antigravity 对话列表", f"已列出最近 {listed} 个本机对话（点开 Hook 行查看）"
+        if lang == "zh":
+            return "Antigravity 对话列表", f"已列出最近 {listed} 个本机对话（点开 Hook 行查看）"
+        return (
+            "Antigravity Conversations",
+            f"Listed {listed} recent local conversations (expand Hook step to view)",
+        )
 
     out = kv.get("out", "")
     total = kv.get("total") or kv.get("lines") or "?"
     size = kv.get("bytes", "?")
     clipboard = kv.get("clipboard", "")
 
+    item_unit = "item" if total == "1" else "items"
     if out == "clipboard":
+        if lang == "zh":
+            return (
+                "Antigravity 对话已复制",
+                f"已复制为 Markdown 到剪贴板（{total} 条 · {size} 字节）",
+            )
         return (
-            "Antigravity 对话已复制",
-            f"已复制为 Markdown 到剪贴板（{total} 条 · {size} 字节）",
+            "Antigravity Conversation Copied",
+            f"Copied as Markdown to clipboard ({total} {item_unit} · {size} bytes)",
         )
 
     file_name = Path(out).name if out else "conversation.md"
-    suffix = "，并已复制" if clipboard else ""
+    if lang == "zh":
+        suffix = "，并已复制" if clipboard else ""
+        return (
+            "Antigravity 对话已导出",
+            f"{file_name}（{total} 条 · {size} 字节{suffix}）",
+        )
+    suffix = " & copied" if clipboard else ""
     return (
-        "Antigravity 对话已导出",
-        f"{file_name}（{total} 条 · {size} 字节{suffix}）",
+        "Antigravity Conversation Exported",
+        f"{file_name} ({total} {item_unit} · {size} bytes{suffix})",
     )
 
 
+def _to_file_uri(path_str: str) -> str:
+    if not path_str:
+        return ""
+    p = Path(path_str)
+    if p.is_absolute():
+        try:
+            return p.as_uri()
+        except ValueError:
+            return path_str
+    return path_str
+
+
 def format_success_markdown(cmd: str, stdout: str) -> str:
+    lang = detect_lang()
     if cmd == "!export-list":
         lines = [ln for ln in stdout.splitlines() if not ln.startswith("OK ")]
-        body = "\n".join(lines) if lines else "(未找到本机对话)"
-        return f"**本机最近对话列表（0-Token Hook）**\n\n```text\n{body}\n```"
+        if lang == "zh":
+            body = "\n".join(lines) if lines else "(未找到本机对话)"
+            return f"**本机最近对话列表（0-Token Hook）**\n\n```text\n{body}\n```"
+        body = "\n".join(lines) if lines else "(No local conversations found)"
+        return f"**Recent Local Conversations (0-Token Hook)**\n\n```text\n{body}\n```"
 
     kv = parse_ok_line(stdout)
     out = kv.get("out", "")
@@ -215,27 +290,54 @@ def format_success_markdown(cmd: str, stdout: str) -> str:
     redactions = kv.get("redactions", "0")
     copied_media = kv.get("copied_media", "0")
 
-    details: List[str] = [
-        f"模式 `{fmt}`",
-        f"共 `{total}` 条",
-        f"`{size}` 字节",
+    if lang == "zh":
+        details: List[str] = [
+            f"模式 `{fmt}`",
+            f"共 `{total}` 条",
+            f"`{size}` 字节",
+        ]
+        if surface:
+            details.insert(0, f"来源 `{surface}`")
+        if redactions != "0":
+            details.append(f"已脱敏 `{redactions}` 处")
+        if copied_media != "0":
+            details.append(f"复制附件 `{copied_media}` 个")
+
+        if out == "clipboard":
+            via = f"（`{clipboard}`）" if clipboard else ""
+            return f"✅ **已复制为 Markdown 到系统剪贴板**{via} — {' · '.join(details)}"
+
+        file_uri = _to_file_uri(out)
+        file_name = Path(out).name if out else out
+        clip_note = f"，并已同步复制到剪贴板（`{clipboard}`）" if clipboard else ""
+        return (
+            f"✅ **已导出对话**：[{file_name}]({file_uri}){clip_note}\n\n"
+            f"- {' · '.join(details)}"
+        )
+
+    item_unit = "item" if total == "1" else "items"
+    details = [
+        f"format `{fmt}`",
+        f"`{total}` {item_unit}",
+        f"`{size}` bytes",
     ]
     if surface:
-        details.insert(0, f"来源 `{surface}`")
+        details.insert(0, f"client `{surface}`")
     if redactions != "0":
-        details.append(f"已脱敏 `{redactions}` 处")
+        red_unit = "redaction" if redactions == "1" else "redactions"
+        details.append(f"`{redactions}` {red_unit}")
     if copied_media != "0":
-        details.append(f"复制附件 `{copied_media}` 个")
+        details.append(f"`{copied_media}` media copied")
 
     if out == "clipboard":
-        via = f"（`{clipboard}`）" if clipboard else ""
-        return f"✅ **已复制为 Markdown 到系统剪贴板**{via} — {' · '.join(details)}"
+        via = f" (`{clipboard}`)" if clipboard else ""
+        return f"✅ **Copied as Markdown to clipboard**{via} — {' · '.join(details)}"
 
-    file_uri = Path(out).as_uri() if out.startswith("/") else out
+    file_uri = _to_file_uri(out)
     file_name = Path(out).name if out else out
-    clip_note = f"，并已同步复制到剪贴板（`{clipboard}`）" if clipboard else ""
+    clip_note = f", also copied to clipboard (`{clipboard}`)" if clipboard else ""
     return (
-        f"✅ **已导出对话**：[{file_name}]({file_uri}){clip_note}\n\n"
+        f"✅ **Conversation exported**: [{file_name}]({file_uri}){clip_note}\n\n"
         f"- {' · '.join(details)}"
     )
 
@@ -254,8 +356,13 @@ def main() -> int:
     try:
         parsed = parse_trigger(last_user_input)
     except ValueError as exc:
-        notify_macos("Antigravity 导出失败", str(exc)[:120])
-        return respond_error(f"导出命令参数错误：{exc}")
+        notify_macos(
+            msg_i18n("Antigravity 导出失败", "Antigravity Export Failed"),
+            str(exc)[:120],
+        )
+        return respond_error(
+            msg_i18n(f"导出命令参数错误：{exc}", f"Invalid export arguments: {exc}")
+        )
 
     if parsed is None:
         return respond_passthrough()
@@ -280,8 +387,11 @@ def main() -> int:
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-        notify_macos("Antigravity 导出失败", err[:120])
-        return respond_error(f"导出失败：{err}")
+        notify_macos(
+            msg_i18n("Antigravity 导出失败", "Antigravity Export Failed"),
+            err[:120],
+        )
+        return respond_error(msg_i18n(f"导出失败：{err}", f"Export failed: {err}"))
 
     title, body = format_notification(cmd, proc.stdout)
     notify_macos(title, body)
